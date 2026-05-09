@@ -2,7 +2,7 @@ import streamlit as st
 import json
 import os
 
-ADMIN_PASSWORD = "211"
+ADMIN_PASSWORD = "skolkurator"
 
 st.title("📚 Bibliotek skolkuratorer")
 
