@@ -4,7 +4,7 @@ import os
 
 ADMIN_PASSWORD = "211"
 
-st.title("📚 BEH Bibliotek")
+st.title("📚 Bibliotek skolkuratorer")
 
 
 # --- DATA (din struktur) ---
