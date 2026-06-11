@@ -1,30 +1,58 @@
 import streamlit as st
-import json
-import os
+import sqlite3
 
-ADMIN_PASSWORD = "skolkurator"
+conn = sqlite3.connect("bibliotek.db", check_same_thread=False)
+cursor = conn.cursor()
+
+cursor.execute("""
+CREATE TABLE IF NOT EXISTS books (
+    id TEXT PRIMARY KEY,
+    titel TEXT,
+    forfattare TEXT,
+    antal INTEGER,
+    tillgangliga INTEGER,
+    lantagare TEXT
+)
+""")
+
+conn.commit()
+
+ADMIN_PASSWORD = "211"
 
 st.title("📚 Bibliotek skolkuratorer")
+if "success_message" in st.session_state:
+    st.success(st.session_state["success_message"])
+    del st.session_state["success_message"]
 
 
-# --- DATA (din struktur) ---
-def load_data():
-    if os.path.exists("bibliotek.json"):
-        with open("bibliotek.json", "r", encoding="utf-8") as f:
-            return json.load(f)
-    return {}
+def get_bibliotek():
+    cursor.execute("""
+    SELECT * FROM books
+    ORDER BY titel COLLATE NOCASE
+    """)
+
+    rows = cursor.fetchall()
+
+    bibliotek = {}
+
+    for row in rows:
+        bibliotek[row[0]] = {
+            "titel": row[1],
+            "författare": row[2],
+            "antal": row[3],
+            "tillgängliga": row[4],
+            "låntagare": row[5].split(",") if row[5] else []
+        }
+
+    return bibliotek
+
+bibliotek = get_bibliotek()
 
 
-bibliotek = load_data()
+def sorted_books(bibliotek):
+    return sorted(bibliotek.items(), key=lambda x: x[1]["titel"])
 
 
-def sorted_books():
-    return sorted(bibliotek.items(), key=lambda x: x[1]["titel"].lower())
-
-
-def save_data():
-    with open("bibliotek.json", "w", encoding="utf-8") as f:
-        json.dump(bibliotek, f, ensure_ascii=False, indent=4)
 
 
 # --- SÖK ---
@@ -33,7 +61,7 @@ sok = st.text_input("🔍 Sök bok (titel eller författare)").lower().strip()
 result = []
 st.subheader("📖 Böcker i biblioteket")
 
-for book_id, data in sorted_books():
+for book_id, data in sorted_books(bibliotek):
     titel = str(data.get("titel", "")).lower()
     forfattare = str(data.get("författare", "")).lower()
 
@@ -51,43 +79,102 @@ for book_id, data in sorted_books():
             st.write(f"📦 Tillgängliga: {data['tillgängliga']}")
 
         with col2:
-            namn = st.text_input("Namn", key=f"name_{book_id}")
-
+            input_key = f"name_{book_id}"
+        
+            # init state
+            if input_key not in st.session_state:
+                st.session_state[input_key] = ""
+        
+            # RESET-logik (viktigt)
+            if st.session_state.get(f"reset_{book_id}", False):
+                st.session_state[input_key] = ""
+                st.session_state[f"reset_{book_id}"] = False
+        
+            namn = st.text_input("Namn", key=input_key)
+        
+            if f"msg_{book_id}" in st.session_state:
+                st.success(st.session_state[f"msg_{book_id}"])
+                del st.session_state[f"msg_{book_id}"]
+        
             if st.button("Låna", key=f"loan_{book_id}"):
-                if data["tillgängliga"] > 0 and namn.strip() != "":
-                    data["tillgängliga"] -= 1
-                    data["låntagare"].append(namn)
-                    st.success(f"{namn} lånade {data['titel']}")
-                elif namn.strip() == "":
-                    st.error("Skriv namn först")
+        
+                namn_clean = st.session_state.get(input_key, "").strip()
+        
+                if namn_clean == "":
+                    st.warning("⚠️ Skriv namn först")
+        
+                elif data["tillgängliga"] <= 0:
+                    st.error("❌ Boken är slut")
+        
                 else:
-                    st.error("Slut")
-                save_data()
-                st.rerun()
+                    data["tillgängliga"] -= 1
+                    data["låntagare"].append(namn_clean.title())
+        
+                    cursor.execute("""
+                    UPDATE books
+                    SET tillgangliga = ?,
+                        lantagare = ?
+                    WHERE id = ?
+                    """, (
+                        data["tillgängliga"],
+                        ",".join(data["låntagare"]),
+                        book_id,
+                    ))
+        
+                    conn.commit()
+        
+                    st.session_state[f"msg_{book_id}"] = (
+                        f"✅ {namn_clean.title()} lånade {data['titel']}"
+                    )
+        
+                    # 🔥 istället för att skriva direkt till input
+                    st.session_state[f"reset_{book_id}"] = True
+        
+                    st.rerun()
 
 st.sidebar.header("🔁 Returnera bok")
+if "return_msg" in st.session_state:
+    st.sidebar.success(st.session_state["return_msg"])
+    del st.session_state["return_msg"]
 
 # lista bara böcker som har låntagare
 valbara_bocker = [
     f"{bid} - {data['titel']}"
-    for bid, data in sorted_books()
+    for bid, data in sorted_books(bibliotek)
     if len(data["låntagare"]) > 0
 ]
 
 val_bok = st.sidebar.selectbox("Välj bok", valbara_bocker)
 
+
 if val_bok:
     book_id = val_bok.split(" - ")[0]
-    data = bibliotek[book_id]
+    data = get_bibliotek()[book_id]
 
-    namn = st.sidebar.selectbox("Vem returnerar?", data["låntagare"], key="return_name")
+    namn = st.sidebar.selectbox(
+        "Vem ska returnera?",
+        data["låntagare"],
+        key="return_name"
+    )
 
     if st.sidebar.button("Returnera", key="return_btn"):
         data["låntagare"].remove(namn)
         data["tillgängliga"] += 1
 
-        st.sidebar.success(f"{namn} returnerade {data['titel']}")
-        save_data()
+        cursor.execute("""
+        UPDATE books
+        SET tillgangliga = ?,
+            lantagare = ?
+        WHERE id = ?
+        """, (
+            data["tillgängliga"],
+            ",".join(data["låntagare"]),
+            book_id
+        ))
+
+        conn.commit()
+
+        st.session_state["return_msg"] = f"🔁 {namn} returnerade '{data['titel']}'"
         st.rerun()
 
 st.sidebar.header("🔐 Admin")
@@ -104,26 +191,53 @@ if password == ADMIN_PASSWORD:
     antal = st.sidebar.number_input("Antal", min_value=1, step=1)
 
     if st.sidebar.button("Lägg till bok"):
-        book_id = f"B{len(bibliotek) + 1}"
-
-        bibliotek[book_id] = {
-            "titel": titel,
-            "författare": författare,
-            "antal": int(antal),
-            "tillgängliga": int(antal),
-            "låntagare": [],
-        }
-
-        st.sidebar.success(f"Bok tillagd: {titel}")
-        save_data()
-        st.rerun()
+    
+        if not titel:
+            st.sidebar.error("Titel saknas")
+    
+        elif not författare:
+            st.sidebar.error("Författare saknas")
+    
+        else:
+            cursor.execute("""
+            SELECT id
+            FROM books
+            ORDER BY CAST(SUBSTR(id, 2) AS INTEGER) DESC
+            LIMIT 1
+            """)
+    
+            last = cursor.fetchone()
+    
+            if last:
+                next_id = int(last[0][1:]) + 1
+            else:
+                next_id = 1
+    
+            book_id = f"B{next_id}"
+    
+            cursor.execute("""
+            INSERT INTO books
+            VALUES (?, ?, ?, ?, ?, ?)
+            """, (
+                book_id,
+                titel,
+                författare,
+                int(antal),
+                int(antal),
+                ""
+            ))
+    
+            conn.commit()
+    
+            st.sidebar.success(f"Bok tillagd: {titel}")
+            st.rerun()
 
     st.sidebar.subheader("❌ Ta bort bok")
 
         # --- steg 1: välj bok ---
     remove_choice = st.sidebar.selectbox(
         "Välj bok att ta bort",
-        [f"{bid} - {data['titel']}" for bid, data in sorted_books()],
+        [f"{bid} - {data['titel']}" for bid, data in sorted_books(bibliotek)],
         key="remove_select"
     )
     
@@ -146,11 +260,12 @@ if password == ADMIN_PASSWORD:
     
         with col1:
             if st.button("Ja, ta bort", key="confirm_delete_btn"):
-                del bibliotek[book_id]
-                save_data()
-                st.sidebar.success(f"{titel} borttagen")
-    
-                del st.session_state["confirm_delete"]
+                cursor.execute("DELETE FROM books WHERE id = ?", (book_id,))
+                conn.commit()
+            
+                st.session_state["success_message"] = f"{titel} borttagen"
+                st.session_state.pop("confirm_delete", None)
+            
                 st.rerun()
 
         with col2:
@@ -164,13 +279,12 @@ if password == ADMIN_PASSWORD:
 
     edit_choice = st.sidebar.selectbox(
         "Välj bok att editera",
-        [f"{bid} - {data['titel']}" for bid, data in sorted_books()],
-        key="edit_select",
+        [f"{bid} - {data['titel']}" for bid, data in sorted_books(get_bibliotek())],
     )
-
+    
     if edit_choice:
         book_id = edit_choice.split(" - ")[0]
-        book = bibliotek[book_id]
+        book = get_bibliotek()[book_id]
 
         ny_titel = st.sidebar.text_input(
             "Titel", value=str(book.get("titel", "")), key=f"title_{book_id}"
@@ -188,13 +302,32 @@ if password == ADMIN_PASSWORD:
         )
 
         if st.sidebar.button("Spara ändringar"):
+
             skillnad = int(nytt_antal) - int(book["antal"])
-
-            book["titel"] = ny_titel
-            book["författare"] = ny_forfattare
-            book["antal"] = int(nytt_antal)
-            book["tillgängliga"] += skillnad
-
+        
+            nytt_tillgangligt = max(
+                0,
+                int(book["tillgängliga"]) + skillnad
+            )
+        
+            cursor.execute("""
+            UPDATE books
+            SET titel = ?,
+                forfattare = ?,
+                antal = ?,
+                tillgangliga = ?
+            WHERE id = ?
+            """, (
+                ny_titel,
+                ny_forfattare,
+                int(nytt_antal),
+                nytt_tillgangligt,
+                book_id
+            ))
+        
+            conn.commit()
+        
             st.sidebar.success("Boken uppdaterad!")
-            save_data()
             st.rerun()
+
+conn.close()
